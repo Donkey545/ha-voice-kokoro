@@ -1,0 +1,10 @@
+# Logs
+*.log
+logs/
+
+# Audio artifacts
+*.wav
+
+# Python
+__pycache__/
+*.py[cod]

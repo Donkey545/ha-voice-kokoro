@@ -1,0 +1,158 @@
+# ha-voice-kokoro
+
+Kokoro text-to-speech for a Home Assistant Assist voice pipeline, packaged as a
+Wyoming server, plus the small patch that stopped it reloading a 313 MB model
+on every connection.
+
+- Upstream: `debackerl/wyoming-kokoro-torch:v3.2.0-cpu`
+- Model: Kokoro v1.0, 313 MB, CPU (PyTorch)
+- Voices: 54, default `af_sky`
+- Transport: Wyoming over TCP, streaming enabled
+
+## What and why
+
+Home Assistant speaks Assist replies through this server. The upstream handler
+builds a `KModel` in `KokoroEventHandler.__init__`, and the Wyoming server
+constructs a handler per TCP connection. Consequently every new connection
+reloaded the model and took ~1.9 s before it could synthesize. A persistent
+connection took ~0.5 s.
+
+The patch moves the model and the per-language `KPipeline` map to module level,
+behind a `threading.Lock()` with double-checked initialization. New connections
+now cost the same as persistent ones (~500 ms); the 2 s load happens once per
+container start. Audio output is byte-for-byte unchanged. Full numbers are in
+[docs/MEASUREMENTS.md](docs/MEASUREMENTS.md).
+
+The patch was produced by diffing the handler from the real pre-patch image
+against the handler copied out of the running patched container. It was **not**
+reconstructed by hand.
+
+## Layout
+
+```
+Dockerfile                              upstream image + patched handler
+build.sh                                build :warm and print the image ID
+handler/handler.py                      current patched handler (extracted from the container)
+patch/0001-cache-model-per-process.patch  diff vs upstream v3.2.0-cpu
+docs/MEASUREMENTS.md                    before/after numbers and rollback notes
+```
+
+## Build
+
+No live container is needed; everything comes from the upstream image plus the
+checked-in handler.
+
+```bash
+./build.sh
+```
+
+This runs `docker build -t wyoming-kokoro-torch:warm .` and prints the resulting
+image ID. Override the upstream tag at build time if desired:
+
+```bash
+docker build --build-arg KOKORO_REF=v3.2.0-cpu -t wyoming-kokoro-torch:warm .
+```
+
+## Run (current deployment)
+
+```bash
+docker rm -f wyoming-kokoro-torch
+docker run -d --restart unless-stopped -p 0.0.0.0:10500:10210 \
+  -v /home/dlopriore/models:/models --name wyoming-kokoro-torch \
+  wyoming-kokoro-torch:warm \
+  /usr/local/bin/wyoming-kokoro-torch --debug --streaming \
+  --uri tcp://0.0.0.0:10210 --voice af_sky --data-dir /models
+```
+
+The container listens on `10210/tcp` internally; the host publishes `10500`.
+Home Assistant points at `tcp://<host>:10500`.
+
+## Verify the fix
+
+Restart the container, then measure the first connection (cold, expected ~2 s)
+and repeated **new** connections (expected ~0.5 s). Connecting alone triggers
+handler construction, so `describe` is enough to include the model load.
+
+```bash
+python3 - <<'PY'
+import json, socket, time
+
+def read_exact(sock, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise EOFError
+        buf += chunk
+    return buf
+
+def read_event(sock):
+    line = b""
+    while not line.endswith(b"\n"):
+        chunk = sock.recv(1)
+        if not chunk:
+            raise EOFError
+        line += chunk
+    hdr = json.loads(line)
+    data = {}
+    n = hdr.get("data_length", 0)
+    if n:
+        data = json.loads(read_exact(sock, n))
+    payload = read_exact(sock, hdr["payload_length"]) if hdr.get("payload_length") else None
+    return hdr["type"], data, payload
+
+def send_event(sock, typ):
+    # Wyoming header is one JSON line; no data/payload on describe.
+    sock.sendall(json.dumps({"type": typ}).encode() + b"\n")
+
+def describe(host="127.0.0.1", port=10500):
+    t0 = time.perf_counter()
+    s = socket.create_connection((host, port), timeout=60)
+    send_event(s, "describe")
+    read_event(s)                      # info
+    ms = (time.perf_counter() - t0) * 1000
+    s.close()
+    return ms
+
+print("cold/new connection: %.0f ms" % describe())   # ~2000 once per start
+for i in range(5):
+    print("new connection %d: %.0f ms" % (i + 1, describe()))  # ~500
+
+# Persistent connection: several requests on one socket
+s = socket.create_connection(("127.0.0.1", 10500), timeout=60)
+for i in range(3):
+    t0 = time.perf_counter()
+    send_event(s, "describe")
+    read_event(s)
+    print("persistent %d: %.0f ms" % (i + 1, (time.perf_counter() - t0) * 1000))
+s.close()
+PY
+```
+
+Before the patch, new connections measured ~1,944 ms against ~500 ms
+persistent. After, new connections measure ~515 ms: the delta collapsed from
+1,430 ms to 13 ms.
+
+Sanity-check that the running container has the patch:
+
+```bash
+docker exec wyoming-kokoro-torch grep -n '_PIPELINES\|def get_model' \
+  /usr/local/lib/python3.12/site-packages/wyoming_kokoro_torch/handler.py
+```
+
+## Rollback
+
+The patch exists only inside the image/container. Recreating the container from
+the original tag throws it away and restores the slow path.
+
+```bash
+docker rm -f wyoming-kokoro-torch
+docker run -d --restart unless-stopped -p 0.0.0.0:10500:10210 \
+  -v /home/dlopriore/models:/models --name wyoming-kokoro-torch \
+  debackerl/wyoming-kokoro-torch:v3.2.0-cpu \
+  /usr/local/bin/wyoming-kokoro-torch --debug --streaming \
+  --uri tcp://0.0.0.0:10210 --voice af_sky --data-dir /models
+```
+
+Other snapshots: `wyoming-kokoro-torch:prewarm-backup` is the pre-patch
+snapshot; `wyoming-kokoro-torch:warm` is the patched image currently running.
