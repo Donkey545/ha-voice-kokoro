@@ -41,10 +41,11 @@ from 0001 is untouched.
 
 ```
 Dockerfile                              upstream image + patched handler
-build.sh                                build :warm2 and print the image ID
+build.sh                                build :warm3 and print the image ID
 handler/handler.py                      current patched handler (extracted from the container)
 patch/0001-cache-model-per-process.patch  diff vs upstream v3.2.0-cpu
 patch/0002-list-markers-and-min-length.patch  diff vs :warm (list handling)
+patch/0003-first-unit-clause-split.patch  diff vs :warm2 (first-unit clause split)
 docs/MEASUREMENTS.md                    before/after numbers and rollback notes
 ```
 
@@ -57,11 +58,11 @@ checked-in handler.
 ./build.sh
 ```
 
-This runs `docker build -t wyoming-kokoro-torch:warm2 .` and prints the resulting
+This runs `docker build -t wyoming-kokoro-torch:warm3 .` and prints the resulting
 image ID. Override the upstream tag at build time if desired:
 
 ```bash
-docker build --build-arg KOKORO_REF=v3.2.0-cpu -t wyoming-kokoro-torch:warm2 .
+docker build --build-arg KOKORO_REF=v3.2.0-cpu -t wyoming-kokoro-torch:warm3 .
 ```
 
 ## Run (current deployment)
@@ -70,7 +71,7 @@ docker build --build-arg KOKORO_REF=v3.2.0-cpu -t wyoming-kokoro-torch:warm2 .
 docker rm -f wyoming-kokoro-torch
 docker run -d --restart unless-stopped -p 0.0.0.0:10500:10210 \
   -v /home/dlopriore/models:/models --name wyoming-kokoro-torch \
-  wyoming-kokoro-torch:warm2 \
+  wyoming-kokoro-torch:warm3 \
   /usr/local/bin/wyoming-kokoro-torch --debug --streaming \
   --uri tcp://0.0.0.0:10210 --voice bm_george --data-dir /models
 ```
@@ -191,6 +192,7 @@ docker run -d --restart unless-stopped -p 0.0.0.0:10500:10210 \
 ```
 
 Other snapshots: `wyoming-kokoro-torch:prewarm-backup` is the pre-patch
-snapshot; `wyoming-kokoro-torch:warm2` is the patched image currently running;
-`wyoming-kokoro-torch:warm` is the previous known-good (model cache only, no
-list fix) and is the rollback target if the list fix has to be undone.
+snapshot; `wyoming-kokoro-torch:warm3` is the image currently running;
+`wyoming-kokoro-torch:warm2` is the previous known-good (model cache + list
+handling, whole-sentence first unit) and is the rollback target if the clause
+split is rejected; `wyoming-kokoro-torch:warm` predates the list fix.

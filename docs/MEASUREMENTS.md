@@ -160,18 +160,51 @@ Measured on `warm2` (voice `bm_george`, streaming):
 tips.") is unchanged by the fix, and TTFA is still set by the first sentence
 alone. Audio duration shrinks because the spurious `one.`/`two.` units are gone.
 
+## First-unit clause split (`warm3`)
+
+TTFA is ≈ RTF (0.23) × audio duration of the first emitted unit, and the first
+unit is a whole sentence, so a long opening sentence costs ~1 s before any
+sound. `warm3` (`patch/0003-first-unit-clause-split.patch`) splits the **first
+unit only** at its first clause boundary (`, `, `; ` or `: `) when that
+boundary is at ≥ 25 characters and the unit is longer than 50 characters. After
+that unit the stream reverts to sentence boundaries, so no reply gets a seam at
+every comma.
+
+Measured with an interleaved A/B (`warm2` on 10600, `warm3` on 10500, same host
+load, 4 trials each, voice `bm_george`):
+
+| case | `warm2` TTFA | `warm3` TTFA | audio `warm2` | audio `warm3` |
+|------|--------------|--------------|---------------|---------------|
+| "I found six lights in the loft, and I turned them all off." | 1,175 ms | 839 ms (-29%) | 4.250 s | 5.100 s |
+| "Very good. The loft lights are off." (short opener) | 922 ms | 956 ms (+4%, noise) | 3.025 s | 3.025 s |
+
+Why it is first-unit-only, and why the win is ~340 ms rather than ~700 ms: the
+only eligible boundary in that sentence is the comma at character 32, and that
+clause alone is 2.85 s of speech, so TTFA lands at 0.23 × 2,850 ms ≈ 655 ms plus
+overhead. Splitting later clauses too would not lower TTFA — only the duration
+of the *first* unit matters — while it would add seams. The rule must not be
+widened to all commas.
+
+The +0.85 s of audio is an inter-unit pause, not lost text: every word is still
+spoken. Unit 1 ends with 0.54 s of trailing silence and unit 2 starts with
+0.26 s of leading silence (0.80 s seam) where the same comma inside one
+utterance pauses for 0.34 s. Short replies and list replies are unchanged
+(2.525 s and 8.925 s respectively, identical to `warm2`).
+
 ## Rollback images
 
 | Image | Role |
 |-------|------|
 | `debackerl/wyoming-kokoro-torch:v3.2.0-cpu` | original upstream, untouched |
 | `wyoming-kokoro-torch:prewarm-backup` | snapshot taken before patching |
-| `wyoming-kokoro-torch:warm` | patched image, model cache only (previous known-good) |
-| `wyoming-kokoro-torch:warm2` | adds the list handling fix, currently running |
+| `wyoming-kokoro-torch:warm` | model cache only |
+| `wyoming-kokoro-torch:warm2` | adds the list handling fix (previous known-good) |
+| `wyoming-kokoro-torch:warm3` | adds the first-unit clause split, currently running |
 
 **WARNING:** the patch lives only in the container's writable layer unless it
 is baked into an image. Recreating the container from the original tag
 (`debackerl/wyoming-kokoro-torch:v3.2.0-cpu`) silently discards it and restores
 the ~1.9 s per-connection reload. Pin and deploy the
-`wyoming-kokoro-torch:warm2` image (built from this repository's Dockerfile);
-recreating from `wyoming-kokoro-torch:warm` rolls back to the model cache only.
+`wyoming-kokoro-torch:warm3` image (built from this repository's Dockerfile);
+recreating from `wyoming-kokoro-torch:warm2` rolls back the clause split, and
+from `wyoming-kokoro-torch:warm` the list fix as well.

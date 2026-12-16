@@ -1,0 +1,106 @@
+--- a/wyoming_kokoro_torch/handler.py
++++ b/wyoming_kokoro_torch/handler.py
+@@ -44,6 +44,21 @@
+ _TRAILING_ENUM = re.compile(r"\s+(\d{1,2})[.)]\s*$")
+ MIN_UNIT_CHARS = 15
+ 
++# First-unit clause split. Time to first audio is ~0.23 x the audio duration of
++# the first emitted unit, so a long opening sentence costs ~1 s before any
++# sound. Splitting at *every* comma would put a prosody seam mid-sentence, so
++# this is deliberately first-unit-only: it applies only while nothing has been
++# spoken for this stream, and only when there is a clause boundary far enough in
++# to make a sensible first unit. Everything after that unit uses sentence
++# boundaries again.
++_CLAUSE_BOUNDARY = re.compile(r"[,;:]\s")
++FIRST_UNIT_MIN_BOUNDARY = 25  # shortest acceptable first unit, in characters
++# Only split when this much text is already buffered, so short openers keep
++# their whole-sentence prosody. Set to 50 rather than 60: the canonical case
++# ("I found six lights in the loft, and I turned them all off.") is 58 chars,
++# and a 60-char floor would exclude exactly the openers this is meant to help.
++FIRST_UNIT_MIN_BUFFER = 50
++
+ 
+ def strip_list_marker(text: str) -> Tuple[str, Optional[int]]:
+     """Strip a leading list marker; return the rest and the marker's number."""
+@@ -119,6 +134,7 @@
+         self._synthesize: Optional[Synthesize] = None
+         self._carry_text = ""
+         self._next_marker: Optional[int] = None
++        self._audio_sent = False
+         self._start_time: Optional[float] = None
+         self._total_samples = 0
+ 
+@@ -142,7 +158,8 @@
+         Cleaned text is accumulated in ``self._carry_text``: a unit below
+         MIN_UNIT_CHARS is held back and prepended to the next one rather than
+         dropped, and when ``finishing`` is set whatever remains is emitted
+-        regardless of length.
++        regardless of length. The very first unit of a stream may also be split
++        at a clause boundary (see ``_split_first_unit``).
+         """
+         text, marker = strip_list_marker(synthesize.text or "")
+         if marker is not None:
+@@ -169,11 +186,47 @@
+ 
+         synthesize.text = self._carry_text
+         self._carry_text = ""
++
++        head, tail = self._split_first_unit(synthesize.text)
++        if tail:
++            # Start audio on the opening clause; the rest of that sentence is
++            # emitted as its own unit straight away, so nothing is lost.
++            _LOGGER.debug("Synthesizing first clause: %s", head)
++            synthesize.text = head
++            await self._handle_synthesize(
++                synthesize, send_start=send_start, send_stop=False
++            )
++            self._audio_sent = True
++            synthesize.text = tail
++            return await self._emit_unit(
++                synthesize,
++                finishing=finishing,
++                send_start=False,
++                send_stop=send_stop,
++            )
++
+         await self._handle_synthesize(
+             synthesize, send_start=send_start, send_stop=send_stop
+         )
++        self._audio_sent = True
+         return True
+ 
++    def _split_first_unit(self, text: str) -> Tuple[str, str]:
++        """Split the first unit at its first eligible clause boundary.
++
++        Returns (head, tail); tail is "" when the unit is left alone. Only used
++        before anything has been spoken for this stream, so later units keep
++        their whole-sentence prosody.
++        """
++        if self._audio_sent or len(text) <= FIRST_UNIT_MIN_BUFFER:
++            return text, ""
++
++        for match in _CLAUSE_BOUNDARY.finditer(text):
++            if match.end() >= FIRST_UNIT_MIN_BOUNDARY:
++                return text[: match.end()].strip(), text[match.end() :].lstrip()
++
++        return text, ""
++
+     async def handle_event(self, event: Event) -> bool:
+         if Describe.is_type(event.type):
+             await self.write_event(self.wyoming_info_event)
+@@ -194,6 +247,7 @@
+                 self.sbd = SentenceBoundaryDetector()
+                 self._carry_text = ""
+                 self._next_marker = None
++                self._audio_sent = False
+                 start_sent = False
+                 for sentence in self.sbd.add_chunk(synthesize.text):
+                     self._synthesize.text = sentence
+@@ -227,6 +281,7 @@
+                 self._synthesize = Synthesize(text="", voice=stream_start.voice)
+                 self._carry_text = ""
+                 self._next_marker = None
++                self._audio_sent = False
+                 _LOGGER.debug("Text stream started: voice=%s", stream_start.voice)
+                 return True
+ 

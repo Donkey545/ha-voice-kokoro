@@ -4,7 +4,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-docker build -t wyoming-kokoro-torch:warm2 .
+docker build -t wyoming-kokoro-torch:warm3 .
 
 echo "Built image ID:"
-docker image inspect wyoming-kokoro-torch:warm2 --format '{{.Id}}'
+docker image inspect wyoming-kokoro-torch:warm3 --format '{{.Id}}'
