@@ -6,7 +6,8 @@ on every connection.
 
 - Upstream: `debackerl/wyoming-kokoro-torch:v3.2.0-cpu`
 - Model: Kokoro v1.0, 313 MB, CPU (PyTorch)
-- Voices: 54, default `af_sky`
+- Voices: 54; production speaks `bm_george` (British male), chosen per request by
+  Home Assistant — the container's `--voice` is only a fallback
 - Transport: Wyoming over TCP, streaming enabled
 
 ## What and why
@@ -61,11 +62,36 @@ docker run -d --restart unless-stopped -p 0.0.0.0:10500:10210 \
   -v /home/dlopriore/models:/models --name wyoming-kokoro-torch \
   wyoming-kokoro-torch:warm \
   /usr/local/bin/wyoming-kokoro-torch --debug --streaming \
-  --uri tcp://0.0.0.0:10210 --voice af_sky --data-dir /models
+  --uri tcp://0.0.0.0:10210 --voice bm_george --data-dir /models
 ```
 
 The container listens on `10210/tcp` internally; the host publishes `10500`.
 Home Assistant points at `tcp://<host>:10500`.
+
+`--voice` here is only the fallback default: Home Assistant supplies the voice
+name in each `synthesize` request and overrides it (see [Voice](#voice)).
+
+## Voice
+
+Production speaks **`bm_george`** — Kokoro's British male voice. Home Assistant
+sends the voice name in every `synthesize` request, so the audible voice is
+whatever HA asks for, not whatever the container was started with. Recent
+traffic is 121/126 requests for `bm_george`.
+
+British male packs present in `/models`: `bm_george`, `bm_lewis`, `bm_fable`.
+There is no `bm_daniel` pack; requesting it fails.
+
+- **Changing the voice does not require recreating the container.** HA overrides
+  `--voice` per request, so pointing HA at `bm_lewis` or `bm_fable` takes effect
+  on the next reply. Only the pack file has to exist under `/models`.
+- **It does invalidate pre-rendered or cached audio.** Anything synthesised
+  ahead of time is tied to the voice used to render it. No such cache exists on
+  disk today (the canned-phrase cache is a backlog item), so nothing has to be
+  regenerated right now — but a future cache must key on the voice name.
+- **The container default is still worth keeping in sync** (`--voice bm_george`,
+  set in the run command above and in `docker-backups/restore.sh`). It is only a
+  fallback for clients that omit the voice, but leaving it on the old default
+  makes a restore or a direct Wyoming test sound wrong for no reason.
 
 ## Verify the fix
 
@@ -151,7 +177,7 @@ docker run -d --restart unless-stopped -p 0.0.0.0:10500:10210 \
   -v /home/dlopriore/models:/models --name wyoming-kokoro-torch \
   debackerl/wyoming-kokoro-torch:v3.2.0-cpu \
   /usr/local/bin/wyoming-kokoro-torch --debug --streaming \
-  --uri tcp://0.0.0.0:10210 --voice af_sky --data-dir /models
+  --uri tcp://0.0.0.0:10210 --voice bm_george --data-dir /models
 ```
 
 Other snapshots: `wyoming-kokoro-torch:prewarm-backup` is the pre-patch
