@@ -100,6 +100,23 @@ off-process model server.
 The TTS stage of a Home Assistant turn dropped from **1,559 ms to 556 ms**
 (-64%) once the fake per-connection load disappeared.
 
+**556 ms is a whole-request TTS stage time, not time-to-first-audio (TTFA).** It
+is the time from `synthesize` to the last audio chunk on a warm connection. The
+first chunk leaves earlier, because streaming synthesizes one sentence at a time
+and emits its PCM as soon as that sentence is done.
+
+| metric | value | note |
+|--------|-------|------|
+| TTS stage (whole request) | ~556 ms | time from request to last audio chunk, warm connection |
+| time to first audio | ~580–730 ms | first chunk released; ≈0.23 × audio duration of the first sentence |
+| audio-start event | ~0.4 ms | protocol ack, before synthesis |
+
+TTFA ≈ RTF (0.23) × duration of the first emitted unit, so a short opening
+sentence is the only lever on it: shortening the opener shortens TTFA, while the
+rest of the reply does not matter. `--samples-per-chunk` cannot affect TTFA
+because chunking happens *after* a sentence has been synthesized — the whole
+sentence's PCM is already in memory and is then sliced into 1024-sample chunks.
+
 ### Audio output is unchanged
 
 Verified against the pre-patch image:
@@ -114,16 +131,47 @@ Verified against the pre-patch image:
 The patch changes object lifetime only; it does not touch synthesis, voice
 loading, chunking, or the audio format.
 
+## List handling (`warm2`)
+
+The sentence splitter used by the streaming path treats any `.` as a sentence
+end, so an enumerated reply was read badly:
+
+```
+Synthesizing stream sentence: 1.
+Synthesizing stream sentence: Mix flour, sugar, and baking powder before adding wet ingredients 2.
+```
+
+A bare marker (`"1."`) became its own utterance, and the next item's number was
+glued onto the end of the previous clause, which Kokoro then read aloud as
+"two". `warm2` (`patch/0002-list-markers-and-min-length.patch`) strips leading
+list markers, drops a trailing enumerator only when it continues the list's
+numbering (so a genuine "set the volume to 5." survives), and carries units
+under 15 characters forward into the next unit instead of speaking or dropping
+them.
+
+Measured on `warm2` (voice `bm_george`, streaming):
+
+| input | units synthesized before | after |
+|-------|--------------------------|-------|
+| "Here are three tips. 1. Mix the dry ingredients. 2. Add milk gradually. 3. Bake for twenty minutes." | 7 (`Here are three tips.`, `1.`, `Mix the dry ingredients.`, `2.`, ..., 12.575 s of audio) | 4 sentences, 8.925 s |
+| "... 1. Mix flour, ... wet ingredients 2. Add milk gradually 3. ..." | `... wet ingredients 2.`, `Add milk gradually 3.` | marker stripped and trailing numbers removed |
+
+**TTFA for list-shaped replies was unaffected**: the first unit ("Here are three
+tips.") is unchanged by the fix, and TTFA is still set by the first sentence
+alone. Audio duration shrinks because the spurious `one.`/`two.` units are gone.
+
 ## Rollback images
 
 | Image | Role |
 |-------|------|
 | `debackerl/wyoming-kokoro-torch:v3.2.0-cpu` | original upstream, untouched |
 | `wyoming-kokoro-torch:prewarm-backup` | snapshot taken before patching |
-| `wyoming-kokoro-torch:warm` | patched image, currently running |
+| `wyoming-kokoro-torch:warm` | patched image, model cache only (previous known-good) |
+| `wyoming-kokoro-torch:warm2` | adds the list handling fix, currently running |
 
 **WARNING:** the patch lives only in the container's writable layer unless it
 is baked into an image. Recreating the container from the original tag
 (`debackerl/wyoming-kokoro-torch:v3.2.0-cpu`) silently discards it and restores
-the ~1.9 s per-connection reload. Pin and deploy the `wyoming-kokoro-torch:warm`
-image (built from this repository's Dockerfile).
+the ~1.9 s per-connection reload. Pin and deploy the
+`wyoming-kokoro-torch:warm2` image (built from this repository's Dockerfile);
+recreating from `wyoming-kokoro-torch:warm` rolls back to the model cache only.

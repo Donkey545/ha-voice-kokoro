@@ -1,0 +1,164 @@
+--- a/wyoming_kokoro_torch/handler.py
++++ b/wyoming_kokoro_torch/handler.py
+@@ -7,8 +7,9 @@
+ import time
+ import logging
+ import math
++import re
+ from pathlib import Path
+-from typing import Any, Dict, Optional
++from typing import Any, Dict, Optional, Tuple
+ 
+ import numpy as np
+ from kokoro import KModel, KPipeline
+@@ -31,6 +32,28 @@
+ 
+ SAMPLE_RATE = 24000
+ 
++# List handling. The sentence splitter treats an enumerator as a sentence of its
++# own ("1.") and can also glue the *next* item's marker onto the end of the
++# preceding clause ("... before adding wet ingredients 2."). Both are repaired
++# before synthesis: a leading marker is stripped, and a trailing enumerator is
++# dropped only when it continues this list's numbering, so a sentence that
++# genuinely ends in a number ("set the volume to 5.") is left alone. Units
++# shorter than MIN_UNIT_CHARS are held back and prepended to the next unit
++# instead of being spoken as fragments or dropped.
++_MARKER_PREFIX = re.compile(r"^\s*(?:(\d{1,2})[.)]|[-–—•*])(?:\s+|$)")
++_TRAILING_ENUM = re.compile(r"\s+(\d{1,2})[.)]\s*$")
++MIN_UNIT_CHARS = 15
++
++
++def strip_list_marker(text: str) -> Tuple[str, Optional[int]]:
++    """Strip a leading list marker; return the rest and the marker's number."""
++    match = _MARKER_PREFIX.match(text)
++    if match is None:
++        return text.strip(), None
++    number = int(match.group(1)) if match.group(1) else None
++    return text[match.end() :].strip(), number
++
++
+ _LOGGER = logging.getLogger(__name__)
+ 
+ # Keep the most recently used voice loaded
+@@ -94,6 +117,8 @@
+         self.is_streaming: Optional[bool] = None
+         self.sbd = SentenceBoundaryDetector()
+         self._synthesize: Optional[Synthesize] = None
++        self._carry_text = ""
++        self._next_marker: Optional[int] = None
+         self._start_time: Optional[float] = None
+         self._total_samples = 0
+ 
+@@ -105,6 +130,50 @@
+                 _PIPELINES[lang_code] = KPipeline(lang_code, model=self._model)
+             return _PIPELINES[lang_code]
+ 
++    async def _emit_unit(
++        self,
++        synthesize: Synthesize,
++        finishing: bool = False,
++        send_start: bool = True,
++        send_stop: bool = True,
++    ) -> bool:
++        """Synthesize one cleaned sentence unit; returns True if audio was sent.
++
++        Cleaned text is accumulated in ``self._carry_text``: a unit below
++        MIN_UNIT_CHARS is held back and prepended to the next one rather than
++        dropped, and when ``finishing`` is set whatever remains is emitted
++        regardless of length.
++        """
++        text, marker = strip_list_marker(synthesize.text or "")
++        if marker is not None:
++            # This unit was a list marker ("1.", "2)"), so the next item is
++            # marker + 1; the marker itself is not spoken.
++            self._next_marker = marker + 1
++        if self._next_marker is not None:
++            trailing = _TRAILING_ENUM.search(text)
++            if trailing is not None and int(trailing.group(1)) == self._next_marker:
++                # The next item's marker leaked onto the end of this clause.
++                text = text[: trailing.start()].strip()
++                self._next_marker += 1
++
++        if text:
++            self._carry_text = f"{self._carry_text} {text}".strip()
++
++        if not self._carry_text:
++            # Nothing left once the marker was stripped (e.g. a bare "1.").
++            return False
++
++        if not finishing and len(self._carry_text) < MIN_UNIT_CHARS:
++            _LOGGER.debug("Holding short unit for next sentence: %r", self._carry_text)
++            return False
++
++        synthesize.text = self._carry_text
++        self._carry_text = ""
++        await self._handle_synthesize(
++            synthesize, send_start=send_start, send_stop=send_stop
++        )
++        return True
++
+     async def handle_event(self, event: Event) -> bool:
+         if Describe.is_type(event.type):
+             await self.write_event(self.wyoming_info_event)
+@@ -123,21 +192,21 @@
+                 synthesize = Synthesize.from_event(event)
+                 self._synthesize = Synthesize(text="", voice=synthesize.voice)
+                 self.sbd = SentenceBoundaryDetector()
++                self._carry_text = ""
++                self._next_marker = None
+                 start_sent = False
+-                for i, sentence in enumerate(self.sbd.add_chunk(synthesize.text)):
++                for sentence in self.sbd.add_chunk(synthesize.text):
+                     self._synthesize.text = sentence
+-                    await self._handle_synthesize(
+-                        self._synthesize, send_start=(i == 0), send_stop=False
+-                    )
+-                    start_sent = True
++                    if await self._emit_unit(self._synthesize, send_stop=False):
++                        start_sent = True
+ 
+                 self._synthesize.text = self.sbd.finish()
+-                if self._synthesize.text:
+-                    # Last sentence
+-                    await self._handle_synthesize(
+-                        self._synthesize, send_start=(not start_sent), send_stop=True
+-                    )
+-                else:
++                if not await self._emit_unit(
++                    self._synthesize,
++                    finishing=True,
++                    send_start=not start_sent,
++                    send_stop=True,
++                ):
+                     # No final sentence
+                     await self.write_event(AudioStop().event())
+ 
+@@ -156,6 +225,8 @@
+                 self.is_streaming = True
+                 self.sbd = SentenceBoundaryDetector()
+                 self._synthesize = Synthesize(text="", voice=stream_start.voice)
++                self._carry_text = ""
++                self._next_marker = None
+                 _LOGGER.debug("Text stream started: voice=%s", stream_start.voice)
+                 return True
+ 
+@@ -165,16 +236,15 @@
+                 for sentence in self.sbd.add_chunk(stream_chunk.text):
+                     _LOGGER.debug("Synthesizing stream sentence: %s", sentence)
+                     self._synthesize.text = sentence
+-                    await self._handle_synthesize(self._synthesize)
++                    await self._emit_unit(self._synthesize)
+ 
+                 return True
+ 
+             if SynthesizeStop.is_type(event.type):
+                 assert self._synthesize is not None
+                 self._synthesize.text = self.sbd.finish()
+-                if self._synthesize.text:
+-                    # Final audio chunk(s)
+-                    await self._handle_synthesize(self._synthesize)
++                # Final audio chunk(s): always emit what is left, however short.
++                await self._emit_unit(self._synthesize, finishing=True)
+ 
+                 # End of audio
+                 await self.write_event(SynthesizeStopped().event())

@@ -28,13 +28,23 @@ The patch was produced by diffing the handler from the real pre-patch image
 against the handler copied out of the running patched container. It was **not**
 reconstructed by hand.
 
+`patch/0002-list-markers-and-min-length.patch` (image `warm2`) fixes two
+sentence-splitting defects in the same handler: a bare enumerator (`"1."`) was
+synthesized as its own utterance, and the *next* item's marker could be glued
+onto the end of the previous clause (`"... before adding wet ingredients 2."`).
+Leading markers are now stripped, a trailed enumerator is dropped only when it
+continues the list's numbering, and units under 15 characters are carried
+forward into the next unit instead of being spoken or dropped. The model cache
+from 0001 is untouched.
+
 ## Layout
 
 ```
 Dockerfile                              upstream image + patched handler
-build.sh                                build :warm and print the image ID
+build.sh                                build :warm2 and print the image ID
 handler/handler.py                      current patched handler (extracted from the container)
 patch/0001-cache-model-per-process.patch  diff vs upstream v3.2.0-cpu
+patch/0002-list-markers-and-min-length.patch  diff vs :warm (list handling)
 docs/MEASUREMENTS.md                    before/after numbers and rollback notes
 ```
 
@@ -47,11 +57,11 @@ checked-in handler.
 ./build.sh
 ```
 
-This runs `docker build -t wyoming-kokoro-torch:warm .` and prints the resulting
+This runs `docker build -t wyoming-kokoro-torch:warm2 .` and prints the resulting
 image ID. Override the upstream tag at build time if desired:
 
 ```bash
-docker build --build-arg KOKORO_REF=v3.2.0-cpu -t wyoming-kokoro-torch:warm .
+docker build --build-arg KOKORO_REF=v3.2.0-cpu -t wyoming-kokoro-torch:warm2 .
 ```
 
 ## Run (current deployment)
@@ -60,7 +70,7 @@ docker build --build-arg KOKORO_REF=v3.2.0-cpu -t wyoming-kokoro-torch:warm .
 docker rm -f wyoming-kokoro-torch
 docker run -d --restart unless-stopped -p 0.0.0.0:10500:10210 \
   -v /home/dlopriore/models:/models --name wyoming-kokoro-torch \
-  wyoming-kokoro-torch:warm \
+  wyoming-kokoro-torch:warm2 \
   /usr/local/bin/wyoming-kokoro-torch --debug --streaming \
   --uri tcp://0.0.0.0:10210 --voice bm_george --data-dir /models
 ```
@@ -181,4 +191,6 @@ docker run -d --restart unless-stopped -p 0.0.0.0:10500:10210 \
 ```
 
 Other snapshots: `wyoming-kokoro-torch:prewarm-backup` is the pre-patch
-snapshot; `wyoming-kokoro-torch:warm` is the patched image currently running.
+snapshot; `wyoming-kokoro-torch:warm2` is the patched image currently running;
+`wyoming-kokoro-torch:warm` is the previous known-good (model cache only, no
+list fix) and is the rollback target if the list fix has to be undone.
