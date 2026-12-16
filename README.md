@@ -71,7 +71,7 @@ docker build --build-arg KOKORO_REF=v3.2.0-cpu -t wyoming-kokoro-torch:warm3 .
 docker rm -f wyoming-kokoro-torch
 docker run -d --restart unless-stopped -p 0.0.0.0:10500:10210 \
   -v /home/dlopriore/models:/models --name wyoming-kokoro-torch \
-  wyoming-kokoro-torch:warm3 \
+  wyoming-kokoro-torch:warm2 \
   /usr/local/bin/wyoming-kokoro-torch --debug --streaming \
   --uri tcp://0.0.0.0:10210 --voice bm_george --data-dir /models
 ```
@@ -192,7 +192,17 @@ docker run -d --restart unless-stopped -p 0.0.0.0:10500:10210 \
 ```
 
 Other snapshots: `wyoming-kokoro-torch:prewarm-backup` is the pre-patch
-snapshot; `wyoming-kokoro-torch:warm3` is the image currently running;
-`wyoming-kokoro-torch:warm2` is the previous known-good (model cache + list
-handling, whole-sentence first unit) and is the rollback target if the clause
-split is rejected; `wyoming-kokoro-torch:warm` predates the list fix.
+snapshot; `wyoming-kokoro-torch:warm2` is the image **currently running** (model
+cache + list handling, whole-sentence first unit); `wyoming-kokoro-torch:warm`
+predates the list fix.
+
+Retained-but-rejected images:
+
+- `wyoming-kokoro-torch:warm3` (`sha256:be119544…`) adds the first-unit clause
+  split (`patch/0003-first-unit-clause-split.patch`). It cuts TTFA on a long
+  opening sentence by ~29% but adds **+20% audio duration** (+0.85 s) through an
+  inter-unit seam, and it never fires for the short openers real replies use. It
+  is kept only so the experiment can be re-run in one command; see
+  [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md#clause-split-experiment-warm3--rejected).
+  Note that `./build.sh` still tags its output `warm3`, so a rebuild **overwrites
+  this retained image** — retag first if you want to keep it.

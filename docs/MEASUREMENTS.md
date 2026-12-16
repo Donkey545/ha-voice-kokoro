@@ -162,6 +162,10 @@ alone. Audio duration shrinks because the spurious `one.`/`two.` units are gone.
 
 ## First-unit clause split (`warm3`)
 
+**Outcome: rejected — see "Clause-split experiment (warm3) — REJECTED" below.**
+This section records the design and the TTFA gain; the next one records why it
+was not kept.
+
 TTFA is ≈ RTF (0.23) × audio duration of the first emitted unit, and the first
 unit is a whole sentence, so a long opening sentence costs ~1 s before any
 sound. `warm3` (`patch/0003-first-unit-clause-split.patch`) splits the **first
@@ -191,6 +195,66 @@ spoken. Unit 1 ends with 0.54 s of trailing silence and unit 2 starts with
 utterance pauses for 0.34 s. Short replies and list replies are unchanged
 (2.525 s and 8.925 s respectively, identical to `warm2`).
 
+## Clause-split experiment (warm3) — REJECTED
+
+`warm3` was built, benchmarked and **rejected**. Production was rolled back to
+`warm2`; the image is kept so the experiment is one command away.
+
+**The change.** `patch/0003-first-unit-clause-split.patch` split the *first
+emitted unit only*, at its first `,` / `;` / `:` boundary, when that boundary was
+at least **25 characters** in and the unit was longer than **50 characters**.
+Every later unit kept whole-sentence boundaries, so a reply never got a seam at
+every comma.
+
+Interleaved A/B (`warm2` on 10600, `warm3` on 10500, same host load, 4 trials
+each, voice `bm_george`):
+
+| case | TTFA `warm2` | TTFA `warm3` | audio `warm2` | audio `warm3` |
+|------|--------------|--------------|---------------|---------------|
+| long sentence, "I found six lights in the loft, and I turned them all off." | 1,175 ms | 839 ms (**-29%**) | 4.250 s | 5.100 s |
+| short opener, "Very good. The loft lights are off." | 922 ms | 956 ms | 3.025 s | 3.025 s |
+
+**The disqualifying cost.** The same sentence produces **+0.85 s of audio**
+(4.250 → 5.100 s, **+20%**) because the inter-unit seam pauses **0.80 s** where
+the same comma inside one utterance pauses **0.34 s**. No text was lost: every
+word is still spoken. The audio is *longer*, not shorter.
+
+**Why rejected.**
+
+- Net interaction length **increases by ~0.5 s** while prosody degrades — an
+  audible seam mid-sentence.
+- The split **never fires for the actual reply shape**. Real replies open with a
+  short sentence ("Very good. …", "Done. …"), which the >50-character buffer
+  excludes; the short-opener row above shows the split not firing at all. The
+  gain therefore rarely applies.
+- Paying 850 ms of extra audio on a long opener to save 336 ms of TTFA on a rare
+  one makes the turn longer end to end.
+
+**Deployment.** `warm2` is the deployed image. `warm3` is retained, not deleted,
+at `sha256:be119544…`:
+
+```bash
+docker rm -f wyoming-kokoro-torch
+docker run -d --restart unless-stopped -p 0.0.0.0:10500:10210 \
+  -v /home/dlopriore/models:/models --name wyoming-kokoro-torch \
+  wyoming-kokoro-torch:warm3 \
+  /usr/local/bin/wyoming-kokoro-torch --debug --streaming \
+  --uri tcp://0.0.0.0:10210 --voice bm_george --data-dir /models
+```
+
+**The TTFA model, as measured — do not re-derive it wrong:**
+
+```
+TTFA ≈ 0.23 × audio_duration(first_emitted_unit)
+```
+
+A 250–350 ms TTFA would need a first unit of only **~1.1–1.4 s** of speech. In
+the sentence above the only eligible boundary sits ~32 characters in and that
+clause is still **2.85 s** of speech, so TTFA lands near 0.23 × 2,850 ms ≈
+655 ms plus overhead. Reaching 250–350 ms requires a boundary *earlier* than the
+25-character guard — which is why the estimate failed. The guard is not tunable
+downward without splitting after a word or two, which degrades prosody further.
+
 ## Rollback images
 
 | Image | Role |
@@ -198,13 +262,13 @@ utterance pauses for 0.34 s. Short replies and list replies are unchanged
 | `debackerl/wyoming-kokoro-torch:v3.2.0-cpu` | original upstream, untouched |
 | `wyoming-kokoro-torch:prewarm-backup` | snapshot taken before patching |
 | `wyoming-kokoro-torch:warm` | model cache only |
-| `wyoming-kokoro-torch:warm2` | adds the list handling fix (previous known-good) |
-| `wyoming-kokoro-torch:warm3` | adds the first-unit clause split, currently running |
+| `wyoming-kokoro-torch:warm2` | adds the list handling fix — **deployed** |
+| `wyoming-kokoro-torch:warm3` | first-unit clause split — retained but **rejected** (`sha256:be119544…`) |
 
 **WARNING:** the patch lives only in the container's writable layer unless it
 is baked into an image. Recreating the container from the original tag
 (`debackerl/wyoming-kokoro-torch:v3.2.0-cpu`) silently discards it and restores
-the ~1.9 s per-connection reload. Pin and deploy the
-`wyoming-kokoro-torch:warm3` image (built from this repository's Dockerfile);
-recreating from `wyoming-kokoro-torch:warm2` rolls back the clause split, and
-from `wyoming-kokoro-torch:warm` the list fix as well.
+the ~1.9 s per-connection reload. Deploy the pinned
+`wyoming-kokoro-torch:warm2` image (built from this repository's Dockerfile);
+recreating from `wyoming-kokoro-torch:warm` rolls back the list fix as well, and
+from the upstream tag the model cache too.
