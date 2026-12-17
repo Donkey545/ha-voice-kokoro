@@ -40,30 +40,39 @@ from 0001 is untouched.
 ## Layout
 
 ```
-Dockerfile                              upstream image + patched handler
-build.sh                                build :warm3 and print the image ID
-handler/handler.py                      current patched handler (extracted from the container)
+Dockerfile                              upstream image (tag + digest pin) + patched handler
+build.sh                                build :<tag> (default repro-1), print image ID + handler sha256
+BUILD.md                                what is and is not reproducible; why warm2 cannot be rebuilt byte-for-byte
+handler/handler.py                      canonical patched handler, identical to the file in the warm2 image
+handler/rejected/warm3-handler.py       rejected clause-split variant, kept for reference only
 patch/0001-cache-model-per-process.patch  diff vs upstream v3.2.0-cpu
 patch/0002-list-markers-and-min-length.patch  diff vs :warm (list handling)
-patch/0003-first-unit-clause-split.patch  diff vs :warm2 (first-unit clause split)
+patch/0003-first-unit-clause-split.patch  diff vs :warm2 — REJECTED, documentation only
 docs/MEASUREMENTS.md                    before/after numbers and rollback notes
 ```
 
 ## Build
 
 No live container is needed; everything comes from the upstream image plus the
-checked-in handler.
+checked-in handler. The patches are documentation and are never applied by the
+build; `handler/handler.py` is already the finished file.
 
 ```bash
-./build.sh
+./build.sh repro-1        # tag argument optional; default is repro-1
 ```
 
-This runs `docker build -t wyoming-kokoro-torch:warm3 .` and prints the resulting
-image ID. Override the upstream tag at build time if desired:
+This builds `wyoming-kokoro-torch:<tag>`, prints the resulting image ID and the
+sha256 of the `handler.py` that went in, and then reads that file back out of the
+image to prove the two match. It refuses the tags `warm2`, `warm`, and
+`prewarm-backup`, which are kept as evidence. Override the upstream tag at build
+time if desired (the digest pin must then be updated too, or the build will fail
+rather than silently use a different base):
 
 ```bash
-docker build --build-arg KOKORO_REF=v3.2.0-cpu -t wyoming-kokoro-torch:warm3 .
+docker build --build-arg KOKORO_REF=v3.2.0-cpu -t wyoming-kokoro-torch:repro-1 .
 ```
+
+See [BUILD.md](BUILD.md) for why `warm2` itself cannot be reproduced byte-for-byte.
 
 ## Run (current deployment)
 
@@ -204,5 +213,5 @@ Retained-but-rejected images:
   inter-unit seam, and it never fires for the short openers real replies use. It
   is kept only so the experiment can be re-run in one command; see
   [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md#clause-split-experiment-warm3--rejected).
-  Note that `./build.sh` still tags its output `warm3`, so a rebuild **overwrites
-  this retained image** — retag first if you want to keep it.
+  The rejected handler is also checked in at `handler/rejected/warm3-handler.py`.
+  `./build.sh` no longer tags anything `warm3`, so a rebuild cannot overwrite it.

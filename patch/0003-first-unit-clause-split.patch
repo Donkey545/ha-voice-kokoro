@@ -1,3 +1,16 @@
+# REJECTED — DO NOT APPLY. This patch is documentation only; the build does
+# not apply it and handler/handler.py does not contain it.
+#
+# It adds the warm3 first-unit-only clause split on top of the warm2 handler.
+# Measured (interleaved A/B, 4 trials, bm_george): long opener TTFA
+# 1,175 -> 839 ms (-336 ms) but audio 4.250 -> 5.100 s (+0.85 s, +20%), from a
+# 0.80 s inter-unit seam vs 0.34 s for the same comma inside one utterance.
+# Rejected in commit 7cf6eac. The unapplied result is kept at
+# handler/rejected/warm3-handler.py.
+#
+# To re-run the experiment: strip this comment block first (git apply rejects
+# leading garbage; GNU "patch -p1" skips it), or copy handler/rejected/
+# warm3-handler.py over handler/handler.py.
 --- a/wyoming_kokoro_torch/handler.py
 +++ b/wyoming_kokoro_torch/handler.py
 @@ -44,6 +44,21 @@
